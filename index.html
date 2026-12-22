@@ -1,0 +1,935 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>CUDA Graphs Lab</title>
+<style>
+  /* Color meaning is the same everywhere:
+     orange = CPU, blue = GPU, violet = the saved graph, stripes = waiting or filler. */
+  :root {
+    --page: #f6f6f8; --paper: #fff; --sunken: #eeeff3; --ink: #1b1d26; --muted: #585c6b; --line: #d9dbe3;
+    --cpu: #c2410c; --cpu-soft: #fdeee6;
+    --gpu: #2563a8; --gpu-soft: #e6eff9;
+    --graph: #5b3fd0; --graph-soft: #eeebfc; --on-graph: #fff;
+    --stripe: #c3c7d3;
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--ink); background: var(--page); scroll-padding-top: 4rem;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #12151b; --paper: #1b2027; --sunken: #252b34; --ink: #eceef3; --muted: #a9afbd; --line: #38404c;
+      --cpu: #e07a3f; --cpu-soft: #3a261b;
+      --gpu: #4a90d9; --gpu-soft: #1b2f45;
+      --graph: #a594f5; --graph-soft: #2b2647; --on-graph: #17132b;
+      --stripe: #4a5362;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; }
+  h1, h2, h3, p, figure, dl, dd, ul { margin: 0; }
+  .wrap { width: min(100% - 2rem, 58rem); margin-inline: auto; }
+  a { color: var(--graph); text-underline-offset: .2em; }
+  :focus-visible { outline: 3px solid var(--graph); outline-offset: 2px; }
+
+  header { padding: clamp(2.5rem, 7vw, 4.5rem) 0 2rem; }
+  h1 { font-size: clamp(2.1rem, 6vw, 3.4rem); line-height: 1.08; letter-spacing: -.035em; max-width: 18ch; text-wrap: balance; }
+  h2 { font-size: clamp(1.5rem, 4vw, 2rem); line-height: 1.2; letter-spacing: -.02em; text-wrap: balance; }
+  h3 { font-size: 1.05rem; line-height: 1.35; }
+  .lead { font-size: 1.15rem; max-width: 60ch; margin-top: 1.1rem; }
+  .text { max-width: 66ch; margin-top: .8rem; }
+  .small { font-size: .88rem; color: var(--muted); max-width: 72ch; margin-top: .9rem; }
+
+  nav { position: sticky; top: 0; z-index: 5; background: var(--page); border-block: 1px solid var(--line); }
+  nav ol { display: flex; gap: .25rem; margin: 0 auto; padding: .4rem 0; list-style: none; overflow-x: auto; }
+  nav a { display: block; padding: .35rem .7rem; border-radius: 2rem; white-space: nowrap; text-decoration: none; color: var(--muted); font-size: .88rem; font-weight: 600; }
+  nav a:hover { background: var(--sunken); color: var(--ink); }
+  nav a[aria-current] { background: var(--graph-soft); color: var(--ink); }
+
+  section { padding: clamp(2.2rem, 6vw, 3.5rem) 0; }
+  section + section { border-top: 1px solid var(--line); }
+  .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 1rem; padding: clamp(1rem, 3.5vw, 1.6rem); margin-top: 1.4rem; }
+  .idea { margin-top: 1.2rem; padding: .85rem 1.1rem; border-radius: .7rem; background: var(--graph-soft); max-width: 72ch; }
+
+  button { font: inherit; color: var(--ink); cursor: pointer; }
+  .btn { min-height: 2.75rem; padding: .45rem 1rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--paper); font-size: .95rem; font-weight: 600; }
+  .btn:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--graph); }
+  .btn[aria-pressed="true"] { background: var(--graph-soft); border-color: var(--graph); }
+  .btn.primary { background: var(--graph); border-color: var(--graph); color: var(--on-graph); }
+  .btn:disabled, .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+
+  .term { padding: 0; border: 0; border-bottom: 2px dotted var(--graph); background: none; font-weight: 650; line-height: 1.25; }
+  .term:hover, .term[aria-expanded="true"] { background: var(--graph-soft); }
+  #tip { position: absolute; z-index: 10; width: min(20rem, calc(100vw - 2rem)); padding: .75rem .9rem; border-radius: .6rem; background: var(--ink); color: var(--page); font-size: .92rem; line-height: 1.45; font-weight: 400; box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
+
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; margin-top: 1.4rem; }
+  .card { background: var(--paper); border: 1px solid var(--line); border-radius: .9rem; padding: 1.1rem 1.2rem; }
+  .card p { margin-top: .4rem; }
+  .card.cpu { background: var(--cpu-soft); border-color: var(--cpu); }
+  .card.gpu { background: var(--gpu-soft); border-color: var(--gpu); }
+  .card ul { margin-top: .5rem; padding-left: 1.2rem; }
+  .card li + li { margin-top: .45rem; }
+
+  label { font-size: .92rem; font-weight: 600; }
+  label > span { display: flex; justify-content: space-between; gap: 1rem; }
+  output, .num { font-variant-numeric: tabular-nums; }
+  input[type="range"] { display: block; width: 100%; height: 1.75rem; margin: .1rem 0 0; accent-color: var(--graph); }
+  .sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .8rem 1.5rem; margin-top: 1.2rem; }
+
+  .cpu-fill { background: var(--cpu); }
+  .gpu-fill { background: var(--gpu); }
+  .stripe-fill { background: repeating-linear-gradient(135deg, var(--stripe) 0 2px, var(--sunken) 2px 6px); }
+  .legend { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; font-size: .88rem; color: var(--muted); margin: 1.1rem 0; }
+  .legend span { display: inline-flex; align-items: center; gap: .45rem; }
+  .legend i { width: 1.1rem; height: .8rem; border-radius: .2rem; }
+
+  /* Live demo */
+  .lanes2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; margin: 1.2rem 0; }
+  .bot { padding: 1rem 1.1rem; border: 2px solid var(--line); border-radius: .9rem; }
+  .bot.graph { border-color: var(--graph); }
+  .bot-status { font-size: .9rem; color: var(--muted); }
+  .reply { min-height: 11.5em; margin: .7rem 0; padding: .7rem .9rem; border-radius: .7rem; background: var(--sunken); }
+  .meter { margin-top: .6rem; font-size: .88rem; }
+  .meter p { display: flex; justify-content: space-between; }
+  .meter div { height: .8rem; margin-top: .2rem; border-radius: .3rem; overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 0; }
+  .bot dl { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .9rem; }
+  .bot dt { font-size: .84rem; color: var(--muted); }
+  .bot dd { font-size: 1.35rem; font-weight: 700; line-height: 1.3; }
+  #live-verdict { min-height: 3.2em; }
+  .field { margin-bottom: .9rem; }
+  .field h3 { margin-bottom: .4rem; }
+
+  /* Step 2: timeline */
+  .timeline { --label: 2.8rem; }
+  .run { margin-bottom: 1.3rem; }
+  .run-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .1rem 1rem; margin-bottom: .4rem; }
+  .run-heading p { font-size: .9rem; color: var(--muted); }
+  .run-heading strong { color: var(--ink); }
+  .lanes { position: relative; display: grid; grid-template-columns: var(--label) minmax(0, 1fr); row-gap: .3rem; align-items: center; }
+  .lane-label { font-size: .85rem; font-weight: 650; }
+  .track { position: relative; height: 1.9rem; background: var(--sunken); border-radius: .3rem; overflow: hidden; }
+  .spans { position: absolute; inset: 0; }
+  .spans.ghost { opacity: .22; }
+  .spans.live { clip-path: inset(0 calc(100% - var(--progress)) 0 0); }
+  .span { position: absolute; inset-block: 0; border-right: 2px solid var(--paper); border-radius: .25rem; }
+  .playhead { position: absolute; inset-block: -.15rem; inset-inline: var(--label) 0; pointer-events: none; }
+  .playhead::after { content: ""; position: absolute; inset-block: 0; left: var(--progress); border-left: 2px solid var(--ink); }
+  .axis { position: relative; height: 1.6rem; margin-left: var(--label); border-top: 1px solid var(--line); font-size: .8rem; color: var(--muted); }
+  .axis span { position: absolute; top: .15rem; transform: translateX(-50%); white-space: nowrap; }
+  .axis span:first-child { transform: none; }
+  .axis span:last-child { transform: translateX(-100%); }
+  .scrub { flex: 1 1 13rem; }
+  .verdict { margin: .6rem 0 1.1rem; }
+  .verdict strong { display: block; font-size: 1.2rem; line-height: 1.35; }
+
+  /* Step 3: graph builder */
+  .stages { display: flex; flex-wrap: wrap; gap: .4rem 1.4rem; padding: 0; margin: 0 0 1rem; list-style: none; font-size: .92rem; color: var(--muted); }
+  .stages li { display: flex; align-items: center; gap: .45rem; }
+  .stages b { display: grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%; border: 2px solid var(--line); font-size: .82rem; }
+  .stages [aria-current] { color: var(--ink); font-weight: 650; }
+  .stages [aria-current] b { border-color: var(--graph); background: var(--graph); color: var(--on-graph); }
+  #build-status { min-height: 3.2em; margin-top: .9rem; }
+  .dag { display: grid; grid-template-columns: 1fr 1fr; max-width: 38rem; margin: .6rem auto 1.2rem; text-align: center; }
+  .io { grid-column: 1 / -1; justify-self: center; font-size: .92rem; color: var(--muted); }
+  .io strong { color: var(--ink); font-size: 1.1rem; }
+  .node { margin: 0 .4rem; padding: .6rem .5rem; border: 2px dashed var(--line); border-radius: .7rem; line-height: 1.35; transition: background .25s, border-color .25s; }
+  .node.wide { grid-column: 1 / -1; justify-self: center; width: min(100%, 17rem); margin: 0; }
+  .node small { display: block; font-size: .84rem; color: var(--muted); }
+  .node[data-state="saved"], .node[data-state="waiting"] { border-style: solid; border-color: var(--graph); background: var(--graph-soft); }
+  .node[data-state="running"] { border-style: solid; border-color: var(--gpu); background: var(--gpu); color: var(--paper); }
+  .node[data-state="running"] small { color: inherit; }
+  .node[data-state="done"] { border-style: solid; border-color: var(--gpu); background: var(--gpu-soft); }
+  .links { position: relative; grid-column: 1 / -1; height: 2.6rem; color: var(--line); }
+  .links svg { display: block; width: 100%; height: 100%; }
+  .links path { fill: none; stroke: var(--line); stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .links path[data-on] { stroke: var(--graph); }
+  .links i { position: absolute; bottom: 0; margin-left: -6px; border: 6px solid transparent; border-top: 8px solid var(--line); border-bottom: 0; }
+  .links i[data-on] { border-top-color: var(--graph); }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+  .stats div { padding: .6rem .8rem; border-radius: .6rem; background: var(--sunken); }
+  .stats dt { font-size: .84rem; line-height: 1.35; color: var(--muted); }
+  .stats dd { font-size: 1.5rem; font-weight: 700; line-height: 1.3; }
+
+  /* Step 4: memory */
+  .memory { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; margin-bottom: 1.2rem; }
+  .box { padding: .8rem; border: 2px solid var(--line); border-radius: .7rem; text-align: center; }
+  .box h3 { font-size: .95rem; }
+  .box .num { font-size: 2rem; font-weight: 700; line-height: 1.4; }
+  .box small { display: block; font-size: .84rem; line-height: 1.4; }
+  .box .uses { color: var(--graph); font-weight: 650; }
+  .box.planned { border-color: var(--graph); }
+  .box.empty { border-style: dashed; color: var(--muted); }
+  #memory-status { min-height: 3.2em; margin-top: 1rem; }
+
+  /* Step 5: sizes */
+  .sizes { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 1.2rem; padding: 0; list-style: none; }
+  .sizes li { padding: .3rem .8rem; border: 2px solid var(--line); border-radius: .6rem; font-size: .92rem; color: var(--muted); }
+  .sizes li[data-on] { border-color: var(--graph); background: var(--graph-soft); color: var(--ink); font-weight: 700; }
+  .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(2.3rem, 1fr)); gap: .35rem; min-height: 2.6rem; align-content: start; }
+  .slots i { height: 2.6rem; border-radius: .4rem; }
+
+  /* Step 6: chart */
+  #chart { margin-top: 1.2rem; touch-action: pan-y; }
+  #chart svg { display: block; width: 100%; overflow: visible; }
+  #chart text { font-size: 13px; fill: var(--muted); }
+  #chart .name { fill: var(--ink); font-weight: 650; }
+  .grid { stroke: var(--line); }
+  .line { fill: none; stroke-width: 2.5; }
+  .line.eager { stroke: var(--muted); stroke-dasharray: 7 5; }
+  .line.graph { stroke: var(--graph); }
+
+  /* Step 7: quiz */
+  .quiz { display: grid; gap: 1.2rem; padding: 0; margin: 1rem 0 0; list-style: none; }
+  .quiz li + li { border-top: 1px solid var(--line); padding-top: 1.2rem; }
+  .quiz .row { margin-top: .6rem; }
+  .quiz [role="status"]:not(:empty) { margin-top: .7rem; }
+
+  .words { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1.1rem 2.2rem; margin-top: 1.4rem; }
+  .words dt { font-weight: 700; }
+  .words dd { color: var(--muted); font-size: .95rem; }
+  details { margin-top: 1.2rem; }
+  summary { cursor: pointer; color: var(--graph); font-weight: 600; }
+  pre { overflow-x: auto; padding: 1rem; border-radius: .6rem; background: var(--sunken); font-size: .84rem; line-height: 1.55; }
+  code { font-family: ui-monospace, monospace; font-size: .92em; }
+  pre code { font-size: 1em; }
+  footer { padding: 1.5rem 0 3rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
+  @media (max-width: 34rem) {
+    .stats { gap: .4rem; } .stats div { padding: .5rem; }
+    .memory { grid-template-columns: 1fr; gap: .5rem; }
+    .slots { min-height: 8.5rem; }
+  }
+</style>
+</head>
+<body>
+<header class="wrap">
+  <h1>CUDA graphs, explained by playing with them</h1>
+  <p class="lead">A <button class="term" data-term="graph">CUDA graph</button> is a saved to-do list for a graphics chip. Instead of sending the chip hundreds of tiny instructions every time, a program sends the whole list with one request.</p>
+  <p class="text">You don’t need any background or a GPU. Everything here is simulated. Try the demo, then scroll. Click any <button class="term" data-term="dotted">dotted word</button> to see what it means.</p>
+  <noscript><p class="text"><strong>This page needs JavaScript.</strong> Without it, run <code>python3 viz.py --static</code> in this folder.</p></noscript>
+</header>
+<nav aria-label="Steps"><ol class="wrap">
+  <li><a href="#live">Live demo</a></li>
+  <li><a href="#chips">1 Two chips</a></li>
+  <li><a href="#wait">2 The problem</a></li>
+  <li><a href="#build">3 Build one</a></li>
+  <li><a href="#memory">4 New data</a></li>
+  <li><a href="#sizes">5 Sizes</a></li>
+  <li><a href="#cost">6 The cost</a></li>
+  <li><a href="#uses">7 Uses</a></li>
+  <li><a href="#words">Word list</a></li>
+</ol></nav>
+
+<main class="wrap">
+<section id="live">
+  <h2>Watch a chatbot with and without a graph</h2>
+  <p class="text">Here are two copies of the same pretend chatbot. They write the same answer on the same pretend <button class="term" data-term="gpu">GPU</button>. The only difference is that one uses a CUDA graph. Pick a question and watch them race.</p>
+  <div class="panel">
+    <div class="field"><h3>Size of the AI model</h3><div class="row" role="group" aria-label="Size of the AI model" id="live-models"></div></div>
+    <div class="field"><h3>Ask a question</h3><div class="row" id="live-questions"></div></div>
+    <div class="lanes2" id="live-bots"></div>
+    <p id="live-verdict" role="status"></p>
+    <div class="row">
+      <button class="btn" type="button" id="live-skip">Skip to the end</button>
+      <button class="btn" type="button" id="live-restart">Restart both chatbots</button>
+    </div>
+    <p class="small">This is a simulation, slowed down about 60 times so you can see it. It pretends that each word takes 300 GPU jobs, that sending a job takes 7 µs, and that saving the graph takes 30 ms (1 ms is a thousandth of a second). Real chatbots often gain less than the small model does here.</p>
+  </div>
+  <p class="idea"><strong>Try this:</strong> ask the small model two questions. The graph chatbot starts late the first time because it’s saving its graph, but not the second time. Then try the large model. The steps below explain why.</p>
+</section>
+
+<section id="chips">
+  <h2>1. Two chips work together</h2>
+  <p class="text">Picture a restaurant. A waiter brings in orders and a kitchen cooks them. A computer running AI works in a similar way.</p>
+  <div class="two">
+    <div class="card cpu"><h3>The CPU is the waiter</h3><p>The <button class="term" data-term="cpu">CPU</button> runs your program and tells the GPU what to do. Sending one job to the GPU is called a <button class="term" data-term="launch">launch</button>.</p></div>
+    <div class="card gpu"><h3>The GPU is the kitchen</h3><p>The <button class="term" data-term="gpu">GPU</button> does huge amounts of math at once. Each job it runs is called a <button class="term" data-term="kernel">kernel</button>, such as “add these two lists of numbers”.</p></div>
+  </div>
+  <p class="text"><button class="term" data-term="cuda">CUDA</button> is NVIDIA’s system for sending that work to its GPUs. The colors stay the same on this whole page: orange is the CPU, blue is the GPU, and violet is a saved graph.</p>
+</section>
+
+<section id="wait">
+  <h2>2. The problem: a fast kitchen, waiting for orders</h2>
+  <p class="text">Every launch takes the CPU a little time. If the jobs are tiny, the GPU finishes each one before the next arrives, then sits idle. Press <strong>Play</strong> and watch the striped gaps.</p>
+  <div class="panel">
+    <div class="row" role="group" aria-label="Choose how big the GPU jobs are">
+      <button class="btn" type="button" id="tiny">Tiny jobs</button>
+      <button class="btn" type="button" id="long">Big jobs</button>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <span><i class="cpu-fill"></i>CPU sending</span><span><i class="gpu-fill"></i>GPU working</span><span><i class="stripe-fill"></i>GPU waiting</span>
+    </div>
+    <div class="timeline" id="timeline" aria-hidden="true"></div>
+    <p class="verdict" id="verdict" role="status"></p>
+    <div class="row">
+      <button class="btn primary" type="button" id="play">Play</button>
+      <label class="scrub"><span>Drag through time <output id="time-value"></output></span><input type="range" id="time" min="0" value="0"></label>
+    </div>
+    <div class="sliders" role="group" aria-label="Timing settings">
+      <label><span>Number of jobs <output id="count-value"></output></span><input type="range" id="count" min="1" max="12" value="8"></label>
+      <label><span>CPU time per launch <output id="launch-value"></output></span><input type="range" id="launch" min="1" max="16" value="7"></label>
+      <label><span>GPU time per job <output id="kernel-value"></output></span><input type="range" id="kernel" min="1" max="30" value="2"></label>
+    </div>
+    <p class="small">These are made-up example times in <button class="term" data-term="us">microseconds (µs)</button>. To keep it simple, sending a graph costs the same as sending one job. Real numbers depend on your hardware.</p>
+  </div>
+  <p class="idea"><strong>Key idea:</strong> the main win is less waiting. The GPU does the same math either way. With big jobs, the CPU already keeps up, so a graph hardly helps.</p>
+</section>
+
+<section id="build">
+  <h2>3. Build a graph yourself</h2>
+  <p class="text">Each box below is one GPU job. An arrow means “wait for this to finish first”. You’ll record the jobs, get the plan ready, then run it. Watch the <strong>jobs the GPU has done</strong> counter while you record.</p>
+  <div class="panel">
+    <ol class="stages" id="stages"><li><b>1</b>Record</li><li><b>2</b>Get ready</li><li><b>3</b>Run</li></ol>
+    <div class="row">
+      <button class="btn primary" type="button" id="build-action">Start recording</button>
+      <button class="btn" type="button" id="build-reset">Start over</button>
+    </div>
+    <p id="build-status" role="status"></p>
+    <div class="dag" id="dag"></div>
+    <dl class="stats">
+      <div><dt>Jobs saved in the plan</dt><dd class="num" id="n-saved"></dd></div>
+      <div><dt>Jobs the GPU has done</dt><dd class="num" id="n-done"></dd></div>
+      <div><dt>Run requests from the CPU</dt><dd class="num" id="n-sent"></dd></div>
+    </dl>
+  </div>
+  <p class="idea"><strong>Key idea:</strong> recording saves the jobs without running them. Recording is called <button class="term" data-term="capture">capture</button>, and running the saved plan is called <button class="term" data-term="replay">replay</button>.</p>
+  <details>
+    <summary>See what this looks like in Python</summary>
+    <p class="text">This uses <button class="term" data-term="pytorch">PyTorch</button> and needs an NVIDIA GPU. PyTorch does the “get ready” step for you.</p>
+<pre><code>import torch
+
+x = torch.tensor([3.0], device="cuda")   # the input, stored on the GPU
+
+def jobs():
+    a = x * 2        # A
+    b = a + 1        # B
+    c = a * 10       # C
+    return b + c     # D
+
+# Practice runs first, so one-time setup is not recorded.
+side = torch.cuda.Stream()
+side.wait_stream(torch.cuda.current_stream())
+with torch.cuda.stream(side):
+    for _ in range(3):
+        jobs()
+torch.cuda.current_stream().wait_stream(side)
+
+graph = torch.cuda.CUDAGraph()
+with torch.cuda.graph(graph):   # record: nothing is calculated yet
+    answer = jobs()
+
+graph.replay()                  # run all the jobs with one request
+print(answer)                   # 67</code></pre>
+    <p class="small">PyTorch records these jobs in a straight line, A, B, C, D. Letting B and C overlap, as in the picture, takes more than one <button class="term" data-term="stream">stream</button>.</p>
+  </details>
+  <details>
+    <summary>See the lower-level CUDA code (advanced)</summary>
+<pre><code>// Assumes the memory, kernels and streams s1 and s2 already exist.
+cudaGraph_t graph;
+cudaGraphExec_t ready;
+cudaStreamBeginCapture(s1, cudaStreamCaptureModeGlobal);  // Start recording
+A&lt;&lt;&lt;1, 1, 0, s1&gt;&gt;&gt;(input, doubled);
+
+cudaEventRecord(fork, s1);            // C (on s2) must wait for A
+cudaStreamWaitEvent(s2, fork, 0);
+B&lt;&lt;&lt;1, 1, 0, s1&gt;&gt;&gt;(doubled, plus_one);
+C&lt;&lt;&lt;1, 1, 0, s2&gt;&gt;&gt;(doubled, times_ten);
+
+cudaEventRecord(join, s2);            // D must wait for C as well as B
+cudaStreamWaitEvent(s1, join, 0);
+D&lt;&lt;&lt;1, 1, 0, s1&gt;&gt;&gt;(plus_one, times_ten, output);
+cudaStreamEndCapture(s1, &amp;graph);     // Finish recording
+
+cudaGraphInstantiate(&amp;ready, graph, 0);  // Get ready
+cudaGraphLaunch(ready, s1);              // Run. Repeat this line to replay.</code></pre>
+  </details>
+</section>
+
+<section id="memory">
+  <h2>4. Give the same graph new data</h2>
+  <p class="text">A graph remembers <em>where</em> to read its input, called a <button class="term" data-term="address">memory address</button>. Think of numbered boxes. This graph always reads box 100, does the four jobs from step 3, and writes the answer in box 900.</p>
+  <div class="panel">
+    <div class="memory" id="boxes"></div>
+    <div class="row">
+      <button class="btn primary" type="button" id="mem-run">Run the graph</button>
+      <button class="btn" type="button" id="mem-put">Put 5 in box 100</button>
+      <button class="btn" type="button" id="mem-new">Put 7 in a new box</button>
+      <button class="btn" type="button" id="mem-copy">Copy box 200 into box 100</button>
+      <button class="btn" type="button" id="mem-reset">Start over</button>
+    </div>
+    <p id="memory-status" role="status"></p>
+  </div>
+  <p class="idea"><strong>Key idea:</strong> to use new data, copy it into the original box. If your program switches to a different box, the graph won’t notice.</p>
+</section>
+
+<section id="sizes">
+  <h2>5. Each graph fits one size</h2>
+  <p class="text">In PyTorch and tools built on it, the amount of data is part of the saved plan. But a chatbot may serve 3 people now and 11 a moment later. A group handled together is called a <button class="term" data-term="batch">batch</button>. The usual trick is to save graphs in several sizes, pick the smallest one that fits, and fill the empty places with <button class="term" data-term="padding">padding</button>.</p>
+  <div class="panel">
+    <label><span>People waiting for an answer <output id="people-value"></output></span><input type="range" id="people" min="1" max="20" value="5"></label>
+    <h3 style="margin-top:1rem">Saved graphs</h3>
+    <ul class="sizes" id="size-list"></ul>
+    <div class="slots" id="slots" aria-hidden="true"></div>
+    <div class="legend" aria-hidden="true"><span><i class="gpu-fill"></i>Real request</span><span><i class="stripe-fill"></i>Padding</span></div>
+    <p id="size-status" role="status"></p>
+  </div>
+  <p class="idea"><strong>Key idea:</strong> more saved sizes means less wasted padding, but a longer startup and more GPU memory used.</p>
+</section>
+
+<section id="cost">
+  <h2>6. Saving a graph has to pay for itself</h2>
+  <p class="text">Recording and getting ready take time up front. You earn that time back a little with every run. Drag the sliders to find where the graph pulls ahead.</p>
+  <div class="panel">
+    <div class="sliders" style="margin-top:0">
+      <label><span>Times you run it <output id="runs-value"></output></span><input type="range" id="runs" min="0" max="300" value="150"></label>
+      <label><span>Setup time <output id="setup-value"></output></span><input type="range" id="setup" min="0.5" max="10" step="0.5" value="2"></label>
+    </div>
+    <div id="chart" aria-hidden="true"></div>
+    <p id="cost-status" role="status" style="margin-top:.8rem"></p>
+    <p class="small">Uses the “Tiny jobs” example from step 2: 58 µs per run one by one, 23 µs with a graph. 1 millisecond (ms) is 1,000 µs. The setup time is made up too.</p>
+  </div>
+</section>
+
+<section id="uses">
+  <h2>7. Where graphs are used, and when to skip them</h2>
+  <div class="two">
+    <div class="card"><h3>AI chatbots</h3><p>A chatbot writes one <button class="term" data-term="token">token</button> at a time and repeats nearly the same jobs for each. <button class="term" data-term="vllm">vLLM</button> shows <strong>“Capturing CUDA graphs”</strong> at startup while it saves its plans.</p></div>
+    <div class="card"><h3>Training AI models</h3><p>Training repeats the same steps thousands of times on new examples. PyTorch can save those steps as graphs.</p></div>
+    <div class="card"><h3>Other repeated work</h3><p>The same idea can help simulations or video processing, when many short GPU jobs repeat for every step or frame.</p></div>
+  </div>
+  <div class="two">
+    <div class="card"><h3>What you gain</h3><ul><li>The GPU spends less time waiting.</li><li>The CPU is free to do other things.</li><li>Replies can arrive faster when launches were the slow part.</li></ul></div>
+    <div class="card"><h3>What you give up</h3><ul><li>Startup takes longer.</li><li>Saved graphs use some GPU memory.</li><li>The steps, sizes and memory addresses must stay the same in PyTorch.</li></ul></div>
+  </div>
+  <div class="panel">
+    <h3>Check yourself: would a graph help much?</h3>
+    <ol class="quiz" id="quiz"></ol>
+  </div>
+</section>
+
+<section id="words">
+  <h2>Word list</h2>
+  <dl class="words" id="word-list"></dl>
+</section>
+</main>
+<footer><div class="wrap">Go deeper: <a href="https://docs.pytorch.org/docs/stable/notes/cuda.html#cuda-graphs">PyTorch’s guide</a> · <a href="https://docs.vllm.ai/en/stable/design/cuda_graphs/">vLLM’s design notes</a> · <a href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html">NVIDIA’s guide</a></div></footer>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/* ---------- Definitions: one source for the pop-ups and the word list ---------- */
+const WORDS = {
+  cpu: ['CPU', 'The computer’s main chip. It runs your program and tells the GPU what to do.'],
+  gpu: ['GPU', 'A chip that does a huge number of simple calculations at the same time. First made for graphics, now also used for AI.'],
+  cuda: ['CUDA', 'NVIDIA’s system for running general work, not only graphics, on its GPUs.'],
+  kernel: ['Kernel', 'One job that runs on the GPU, such as multiplying two grids of numbers. This page mostly just says “job”.'],
+  launch: ['Launch', 'The CPU sending work to the GPU. Every launch costs the CPU a little time, often called launch overhead.'],
+  graph: ['CUDA graph', 'A saved plan of GPU jobs and the order they must follow. The CPU can start the whole plan with one request.'],
+  capture: ['Capture', 'Recording jobs into a graph. The jobs are written down but not run.'],
+  replay: ['Replay', 'Running a saved graph again. PyTorch uses this word. CUDA calls it launching the graph.'],
+  eager: ['Eager', 'The normal way, without a graph: each job is sent one by one, as the program reaches it.'],
+  node: ['Node and dependency', 'The parts of a graph. A node is one job (a box). A dependency is a “wait for this first” rule (an arrow).'],
+  stream: ['Stream', 'A queue of GPU work. Jobs in one stream run in order. Jobs in different streams may overlap.'],
+  address: ['Memory address', 'The number that says where a piece of data is stored, like the number on a box.'],
+  batch: ['Batch', 'A group of inputs the GPU handles together, such as questions from 8 people.'],
+  padding: ['Padding', 'Filler data that makes a small batch fit a fixed size. Its results are thrown away.'],
+  token: ['Token', 'A small piece of text, often a word or part of one. Chatbots write one token after another.'],
+  pytorch: ['PyTorch', 'A popular Python toolkit for building and running AI models.'],
+  vllm: ['vLLM', 'A program that runs AI language models and serves their answers to many people at once.'],
+  us: ['Microsecond (µs)', 'One millionth of a second.'],
+};
+$('word-list').innerHTML = Object.values(WORDS).map(([name, text]) => `<div><dt>${name}</dt><dd>${text}</dd></div>`).join('');
+
+const tip = document.createElement('span');
+tip.id = 'tip';
+tip.setAttribute('role', 'status');
+tip.hidden = true;
+document.body.append(tip);
+let openTerm = null;
+function closeTip() {
+  openTerm?.setAttribute('aria-expanded', 'false');
+  openTerm = null;
+  tip.hidden = true;
+}
+for (const term of document.querySelectorAll('.term')) {
+  term.type = 'button';
+  term.setAttribute('aria-expanded', 'false');
+  term.addEventListener('click', event => {
+    event.stopPropagation();
+    const wasOpen = openTerm === term;
+    closeTip();
+    if (wasOpen) return;
+    openTerm = term;
+    term.setAttribute('aria-expanded', 'true');
+    tip.hidden = false;
+    tip.textContent = WORDS[term.dataset.term]?.[1] ?? 'Just like this! Click it again, or anywhere else, to close.';
+    const at = term.getBoundingClientRect();
+    const maxLeft = document.documentElement.clientWidth - tip.offsetWidth - 16;
+    tip.style.left = `${Math.max(16, Math.min(at.left, maxLeft)) + scrollX}px`;
+    tip.style.top = `${at.bottom + scrollY + 8}px`;
+  });
+}
+document.addEventListener('click', closeTip);
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeTip(); });
+addEventListener('resize', closeTip);
+
+/* ---------- Highlight the current step in the menu ---------- */
+const stepLinks = [...document.querySelectorAll('nav a')];
+const watcher = new IntersectionObserver(entries => {
+  const current = entries.find(entry => entry.isIntersecting);
+  if (!current) return;
+  for (const link of stepLinks) {
+    const here = link.hash === `#${current.target.id}`;
+    if (here) {
+      link.setAttribute('aria-current', 'step');
+      link.closest('ol').scrollTo({ left: link.offsetLeft - 80 });
+    } else link.removeAttribute('aria-current');
+  }
+}, { rootMargin: '-30% 0px -69% 0px' });
+document.querySelectorAll('section').forEach(section => watcher.observe(section));
+
+/* ---------- Step 2: timeline ---------- */
+const timingInputs = ['count', 'launch', 'kernel'].map($);
+const presets = [[$('tiny'), [8, 7, 2]], [$('long'), [8, 7, 18]]];
+let axisMax = 1, position = 0, animation = null;
+
+// One by one, each job can start once its own launch is done. With a graph,
+// all jobs are released by the first launch. Jobs always run in order.
+function schedule(count, launch, kernel, asGraph) {
+  const cpu = [], gpu = [];
+  let end = 0;
+  for (let i = 0; i < count; i++) {
+    if (!asGraph || i === 0) cpu.push([i * launch, (i + 1) * launch, 'cpu']);
+    const start = Math.max((asGraph ? 1 : i + 1) * launch, end);
+    if (start > end) gpu.push([end, start, 'stripe']);
+    end = start + kernel;
+    gpu.push([start, end, 'gpu']);
+  }
+  return { cpu, gpu, end, busy: Math.round(100 * count * kernel / end) };
+}
+
+function drawRun(title, run) {
+  const pos = value => `${100 * value / axisMax}%`;
+  const lane = (name, parts) => {
+    const spans = parts.map(([start, end, kind]) =>
+      `<span class="span ${kind}-fill" style="left:${pos(start)};width:${pos(end - start)}"></span>`).join('');
+    return `<span class="lane-label">${name}</span><div class="track"><div class="spans ghost">${spans}</div><div class="spans live">${spans}</div></div>`;
+  };
+  return `<div class="run"><div class="run-heading"><h3>${title}</h3>
+    <p>${run.cpu.length} ${run.cpu.length === 1 ? 'launch' : 'launches'} · GPU busy ${run.busy}% of the time · <strong>done at ${run.end} µs</strong></p></div>
+    <div class="lanes">${lane('CPU', run.cpu)}${lane('GPU', run.gpu)}<div class="playhead"></div></div></div>`;
+}
+
+function setPosition(value) {
+  position = value;
+  $('timeline').style.setProperty('--progress', `${100 * value / axisMax}%`);
+  $('time').value = Math.round(value);
+  $('time-value').value = `${Math.round(value)} µs`;
+}
+function stopPlaying() {
+  cancelAnimationFrame(animation);
+  animation = null;
+  $('play').textContent = position > 0 && position < axisMax ? 'Continue' : 'Play';
+}
+function updateTiming() {
+  const [count, launch, kernel] = timingInputs.map(input => Number(input.value));
+  $('count-value').value = count;
+  $('launch-value').value = `${launch} µs`;
+  $('kernel-value').value = `${kernel} µs`;
+  for (const [button, values] of presets) {
+    button.setAttribute('aria-pressed', String(values.join() === [count, launch, kernel].join()));
+  }
+  const eager = schedule(count, launch, kernel, false);
+  const graph = schedule(count, launch, kernel, true);
+  const tick = Math.ceil(eager.end / 4);
+  axisMax = tick * 4;
+  $('time').max = axisMax;
+  $('timeline').innerHTML = drawRun('One by one', eager) + drawRun('With a graph', graph) +
+    `<div class="axis">${[0, 1, 2, 3, 4].map(i => `<span style="left:${i * 25}%">${i * tick}${i === 4 ? ' µs' : ''}</span>`).join('')}</div>`;
+  const saved = eager.end - graph.end;
+  $('verdict').innerHTML = saved > 0
+    ? `<strong>The graph finishes ${saved} µs sooner (${(eager.end / graph.end).toFixed(1)}× as fast).</strong>One by one took ${eager.end} µs and the graph took ${graph.end} µs. The GPU did ${count * kernel} µs of math both times.`
+    : `<strong>No time saved: both finish at ${graph.end} µs.</strong>${count === 1
+      ? 'With only one job, there is nothing to bundle together.'
+      : 'Each job lasts long enough for the CPU to send the next one in time, so the GPU never waits between jobs. The CPU does still get more free time.'}`;
+  setPosition(axisMax);
+  stopPlaying();
+}
+timingInputs.forEach(input => input.addEventListener('input', updateTiming));
+for (const [button, values] of presets) button.addEventListener('click', () => {
+  timingInputs.forEach((input, i) => { input.value = values[i]; });
+  updateTiming();
+});
+$('time').addEventListener('input', () => { setPosition(Number($('time').value)); stopPlaying(); });
+$('play').hidden = reducedMotion.matches;
+$('play').addEventListener('click', () => {
+  if (animation !== null) return stopPlaying();
+  const from = position >= axisMax ? 0 : position;
+  const began = performance.now();
+  $('play').textContent = 'Pause';
+  const frame = now => {
+    setPosition(Math.min(axisMax, from + Math.max(0, now - began) * axisMax / 5000));
+    if (position < axisMax) animation = requestAnimationFrame(frame);
+    else stopPlaying();
+  };
+  animation = requestAnimationFrame(frame);
+});
+updateTiming();
+
+/* ---------- Step 3: build a graph ---------- */
+const JOBS = [
+  { id: 'A', name: 'Double it', after: [], time: 1, run: (r, x) => x * 2, sum: (r, x) => `${x} × 2` },
+  { id: 'B', name: 'Add 1', after: ['A'], time: 1, run: r => r.A + 1, sum: r => `${r.A} + 1` },
+  { id: 'C', name: 'Times 10', after: ['A'], time: 2, run: r => r.A * 10, sum: r => `${r.A} × 10` },
+  { id: 'D', name: 'Add B and C', after: ['B', 'C'], time: 1, run: r => r.B + r.C, sum: r => `${r.B} + ${r.C}` },
+];
+const INPUT = 3;
+const jobBox = ({ id, name, after }) => `<div class="node ${after.length === 1 ? '' : 'wide'}" data-job="${id}"><strong>${id}: ${name}</strong><small></small></div>`;
+const arrow = (path, from, to) => `<path d="${path}" data-link="${from}${to}"/>`;
+$('dag').innerHTML = `<p class="io">Input: <strong>${INPUT}</strong></p>${jobBox(JOBS[0])}
+  <div class="links" aria-hidden="true"><svg viewBox="0 0 100 40" preserveAspectRatio="none">${arrow('M50 0C50 22 25 12 25 34', 'A', 'B')}${arrow('M50 0C50 22 75 12 75 34', 'A', 'C')}</svg><i style="left:25%" data-link="AB"></i><i style="left:75%" data-link="AC"></i></div>
+  ${jobBox(JOBS[1])}${jobBox(JOBS[2])}
+  <div class="links" aria-hidden="true"><svg viewBox="0 0 100 40" preserveAspectRatio="none">${arrow('M25 0C25 22 50 12 50 34', 'B', 'D')}${arrow('M75 0C75 22 50 12 50 34', 'C', 'D')}</svg><i style="left:50%" data-link="BD"></i></div>
+  ${jobBox(JOBS[3])}<p class="io" style="margin-top:.5rem">Answer: <strong id="dag-answer"></strong></p>`;
+
+let build;
+function resetBuild() {
+  build = { stage: 'start', saved: 0, results: {}, running: new Set(), done: 0, sent: 0 };
+  $('build-status').textContent = 'The plan is empty. Start recording to add the four jobs.';
+  drawBuild();
+}
+function drawBuild() {
+  const { stage, saved, results, running } = build;
+  JOBS.forEach((job, i) => {
+    let state = 'empty', note = 'Not recorded yet';
+    if (i < saved) [state, note] = ['saved', job.after.length ? `Saved. Waits for ${job.after.join(' and ')}` : 'Saved. Goes first'];
+    if (stage === 'running') [state, note] = ['waiting', 'Waiting its turn'];
+    if (running.has(job.id)) [state, note] = ['running', `Working on ${job.sum(results, INPUT)}…`];
+    if (job.id in results) [state, note] = ['done', `${job.sum(results, INPUT)} = ${results[job.id]}`];
+    const box = document.querySelector(`[data-job="${job.id}"]`);
+    box.dataset.state = state;
+    box.querySelector('small').textContent = note;
+  });
+  document.querySelectorAll('[data-link]').forEach(link =>
+    link.toggleAttribute('data-on', JOBS.findIndex(job => job.id === link.dataset.link[1]) < saved));
+  $('dag-answer').textContent = results.D ?? '?';
+  $('n-saved').textContent = saved;
+  $('n-done').textContent = build.done;
+  $('n-sent').textContent = build.sent;
+  const step = { start: 0, recording: 0, recorded: 1 }[stage] ?? 2;
+  [...$('stages').children].forEach((item, i) => i === step ? item.setAttribute('aria-current', 'step') : item.removeAttribute('aria-current'));
+  $('build-action').textContent = {
+    start: 'Start recording',
+    recording: saved < JOBS.length ? `Record job ${JOBS[saved].id}` : 'Finish recording',
+    recorded: 'Get it ready',
+    ready: build.sent ? 'Run it again' : 'Run the graph',
+    running: 'Running…',
+  }[stage];
+  // aria-disabled keeps keyboard focus on the button while the graph runs.
+  $('build-action').setAttribute('aria-disabled', String(stage === 'running'));
+  $('build-reset').disabled = stage === 'running';
+}
+async function runBuild() {
+  Object.assign(build, { stage: 'running', results: {} });
+  build.sent++;
+  $('build-status').textContent = 'The CPU sent one request. The GPU now works through the whole plan by itself.';
+  const finishAt = {};
+  let now = 0;
+  while (Object.keys(build.results).length < JOBS.length) {
+    for (const job of JOBS) {
+      if (!(job.id in finishAt) && job.after.every(id => id in build.results)) {
+        finishAt[job.id] = now + job.time;
+        build.running.add(job.id);
+      }
+    }
+    if (build.running.has('B')) $('build-status').textContent = 'B and C both needed only A, so they can run at the same time.';
+    else if (build.running.has('C')) $('build-status').textContent = 'B is done, but D has to wait for C too.';
+    drawBuild();
+    const next = Math.min(...[...build.running].map(id => finishAt[id]));
+    await new Promise(resolve => setTimeout(resolve, reducedMotion.matches ? 0 : (next - now) * 1100));
+    now = next;
+    for (const job of JOBS) if (build.running.has(job.id) && finishAt[job.id] === now) {
+      build.results[job.id] = job.run(build.results, INPUT);
+      build.running.delete(job.id);
+      build.done++;
+    }
+  }
+  build.stage = 'ready';
+  $('build-status').textContent = build.sent === 1
+    ? `Done! One request ran all four jobs, and the answer is ${build.results.D}. Run it again: you won’t need to record anything.`
+    : `${build.sent} requests have now run ${build.done} jobs. One by one, that would have taken ${build.done} launches.`;
+  drawBuild();
+}
+$('build-action').addEventListener('click', () => {
+  const status = $('build-status');
+  if (build.stage === 'running') return;
+  if (build.stage === 'ready') return void runBuild();
+  if (build.stage === 'start') {
+    build.stage = 'recording';
+    status.textContent = 'Recording is on. Any job the program sends now is written into the plan.';
+  } else if (build.stage === 'recording' && build.saved < JOBS.length) {
+    const job = JOBS[build.saved++];
+    status.textContent = `Job ${job.id} is saved in the plan. The GPU hasn’t run it: the “done” counter still says 0.`;
+  } else if (build.stage === 'recording') {
+    build.stage = 'recorded';
+    status.textContent = 'The plan is complete. Next, CUDA checks it and sets it up for the GPU. CUDA calls this step instantiation.';
+  } else {
+    build.stage = 'ready';
+    status.textContent = 'Setup is finished, and you only pay for it once. Now run the graph.';
+  }
+  drawBuild();
+});
+$('build-reset').addEventListener('click', resetBuild);
+resetBuild();
+
+/* ---------- Step 4: memory boxes ---------- */
+function runGraphOn(x) {
+  const results = {};
+  for (const job of JOBS) results[job.id] = job.run(results, x);
+  return results.D;
+}
+let mem;
+function resetMemory() {
+  mem = { original: 3, fresh: null, answer: null };
+  $('memory-status').textContent = 'Box 100 holds 3. Run the graph to see the answer.';
+  drawMemory();
+}
+function drawMemory() {
+  const { original, fresh, answer } = mem;
+  const program = 'Your program points here';
+  const box = (title, value, notes, kind = '') => `<div class="box ${kind}"><h3>${title}</h3><div class="num">${value ?? '–'}</div>${notes}</div>`;
+  $('boxes').innerHTML =
+    box('Box 100', original, `<small class="uses">The graph reads here</small><small>${fresh === null ? program : '&nbsp;'}</small>`, 'planned') +
+    box('Box 200', fresh, `<small>${fresh === null ? 'Not used yet' : program}</small>`, fresh === null ? 'empty' : '') +
+    box('Box 900', answer, '<small class="uses">The graph writes here</small>', 'planned');
+  $('mem-put').disabled = original === 5;
+  $('mem-new').disabled = fresh !== null;
+  $('mem-copy').disabled = fresh === null || original === fresh;
+}
+$('mem-run').addEventListener('click', () => {
+  mem.answer = runGraphOn(mem.original);
+  $('memory-status').textContent = mem.fresh !== null && mem.fresh !== mem.original
+    ? `The answer is ${mem.answer}, not ${runGraphOn(mem.fresh)}. Your program points at box 200, but the graph still read the ${mem.original} in box 100. Try copying box 200 into box 100.`
+    : `The graph read ${mem.original} from box 100 and wrote ${mem.answer} in box 900.`;
+  drawMemory();
+});
+$('mem-put').addEventListener('click', () => {
+  mem.original = 5;
+  $('memory-status').textContent = 'Box 100 now holds 5. The old answer stays in box 900 until you run the graph again.';
+  drawMemory();
+});
+$('mem-new').addEventListener('click', () => {
+  mem.fresh = 7;
+  $('memory-status').textContent = `Your program now points at box 200, which holds 7. Before you run the graph, guess: will it use 7 or ${mem.original}?`;
+  drawMemory();
+});
+$('mem-copy').addEventListener('click', () => {
+  mem.original = mem.fresh;
+  $('memory-status').textContent = 'The 7 is now in box 100, where the graph looks. Run it again.';
+  drawMemory();
+});
+$('mem-reset').addEventListener('click', resetMemory);
+resetMemory();
+
+/* ---------- Step 5: sizes ---------- */
+const SIZES = [1, 2, 4, 8, 16];
+function drawSizes() {
+  const people = Number($('people').value);
+  const size = SIZES.find(size => size >= people);
+  $('people-value').value = people;
+  $('size-list').innerHTML = SIZES.map(s => `<li ${s === size ? 'data-on' : ''}>Size ${s}${s === size ? ' (picked)' : ''}</li>`).join('');
+  $('slots').innerHTML = Array.from({ length: size ?? people }, (_, i) => `<i class="${i < people ? 'gpu' : 'stripe'}-fill"></i>`).join('');
+  $('size-status').textContent = size === undefined
+    ? `${people} is bigger than every saved graph, so these jobs are sent one by one. It still works, without the graph’s speed-up.`
+    : size === people
+      ? `${people} fits the size ${size} graph exactly. No padding needed.`
+      : `${people} doesn’t have its own graph, so we use size ${size} and fill the ${plural(size - people, 'empty place')} with padding. The padding’s results are thrown away.`;
+}
+$('people').addEventListener('input', drawSizes);
+drawSizes();
+
+/* ---------- Step 6: does setup pay off? ---------- */
+const EAGER_MS = schedule(8, 7, 2, false).end / 1000;
+const GRAPH_MS = schedule(8, 7, 2, true).end / 1000;
+function drawCost() {
+  const runs = Number($('runs').value), setup = Number($('setup').value);
+  const maxRuns = Number($('runs').max), maxMs = 20;
+  $('runs-value').value = plural(runs, 'time');
+  $('setup-value').value = `${setup} ms`;
+  const width = $('chart').clientWidth, height = 270, left = 34, right = 12, top = 24, bottom = 42;
+  const x = n => left + n / maxRuns * (width - left - right);
+  const y = ms => height - bottom - ms / maxMs * (height - top - bottom);
+  const eager = n => n * EAGER_MS, graph = n => setup + n * GRAPH_MS;
+  const even = Math.ceil(setup / (EAGER_MS - GRAPH_MS));
+  const dot = (ms, color) => `<circle cx="${x(runs)}" cy="${y(ms)}" r="5.5" fill="var(--${color})" stroke="var(--paper)" stroke-width="2"/>`;
+  $('chart').innerHTML = `<svg viewBox="0 0 ${width} ${height}" height="${height}">
+    ${[0, 5, 10, 15, 20].map(ms => `<line class="grid" x1="${left}" x2="${width - right}" y1="${y(ms)}" y2="${y(ms)}"/><text x="${left - 8}" y="${y(ms) + 4}" text-anchor="end">${ms}</text>`).join('')}
+    ${[0, 100, 200, 300].map(n => `<text x="${x(n)}" y="${height - bottom + 18}" text-anchor="${n === maxRuns ? 'end' : 'middle'}">${n}</text>`).join('')}
+    <text x="0" y="10">Total time (ms)</text><text x="${(left + width - right) / 2}" y="${height - 4}" text-anchor="middle">Number of runs</text>
+    <line x1="${x(runs)}" x2="${x(runs)}" y1="${y(0)}" y2="${top}" stroke="var(--ink)" opacity=".45"/>
+    <path class="line eager" d="M${x(0)} ${y(0)}L${x(maxRuns)} ${y(eager(maxRuns))}"/>
+    <path class="line graph" d="M${x(0)} ${y(setup)}L${x(maxRuns)} ${y(graph(maxRuns))}"/>
+    ${dot(eager(runs), 'muted')}${dot(graph(runs), 'graph')}</svg>
+    <div class="legend"><span><svg width="26" height="10" style="width:26px"><path class="line eager" d="M0 5H26"/></svg>One by one: ${eager(runs).toFixed(1)} ms</span><span><svg width="26" height="10" style="width:26px"><path class="line graph" d="M0 5H26"/></svg>Graph, with setup: ${graph(runs).toFixed(1)} ms</span></div>`;
+  const gapMs = Math.abs(eager(runs) - graph(runs));
+  const gap = gapMs < 1 ? `${Math.round(gapMs * 1000)} µs` : `${gapMs.toFixed(1)} ms`;
+  $('cost-status').innerHTML = `<strong>${runs >= even ? `Worth it: the graph is ${gap} ahead` : `Not yet: the graph is ${gap} behind`} after ${plural(runs, 'run')}.</strong> With this setup time, it pulls ahead from run ${even} onward.`;
+}
+$('runs').addEventListener('input', drawCost);
+$('setup').addEventListener('input', drawCost);
+$('chart').addEventListener('pointermove', event => {
+  const { left, width } = $('chart').getBoundingClientRect();
+  $('runs').value = Math.round((event.clientX - left - 34) / (width - 46) * Number($('runs').max));
+  drawCost();
+});
+new ResizeObserver(drawCost).observe($('runs').closest('.panel'));
+
+/* ---------- Step 7: quiz ---------- */
+const QUIZ = [
+  ['A chatbot runs hundreds of tiny jobs for every token, in the same order each time.', true, 'Tiny jobs, repeated in the same order, are the best case for a graph.'],
+  ['A program sends one giant job that keeps the GPU busy for a full second.', false, 'There is only one launch to save, and it is tiny next to a full second of work.'],
+  ['A program picks different jobs each time, depending on the last answer.', false, 'A saved plan always does the same steps, so it can’t follow a path that keeps changing.'],
+  ['A script starts up, does its GPU steps once, and closes.', false, 'You would pay for setup and never run the graph again to earn it back.'],
+];
+$('quiz').innerHTML = QUIZ.map(([question], i) => `<li><p>${question}</p><div class="row" role="group" aria-label="Your answer">
+  <button class="btn" type="button" data-q="${i}" data-a="true">Yes, a lot</button><button class="btn" type="button" data-q="${i}" data-a="false">Not much</button></div><p role="status"></p></li>`).join('');
+$('quiz').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const [, answer, why] = QUIZ[button.dataset.q];
+  const item = button.closest('li');
+  item.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+  item.querySelector('[role="status"]').innerHTML = `<strong>${String(answer) === button.dataset.a ? '✓ Right.' : '✗ Not quite.'}</strong> ${why}`;
+});
+/* ---------- Live demo: two pretend chatbots ---------- */
+const LIVE = { jobs: 300, launch: 7, setupMs: 30, slowdown: 60 };
+const MODELS = [['Small', 2], ['Medium', 5], ['Large', 20]];  // name, µs of GPU time per job
+const QUESTIONS = [
+  ['What is a CUDA graph?', 'It is a saved list of jobs for the GPU. I repeat almost the same jobs for every word I write, so I can save the list once and then start all of it with a single request each time.'],
+  ['Why does it save time?', 'My jobs are often tiny. Without a graph, the GPU finishes one and then waits while the CPU sends the next. With a graph, the GPU already has the whole list, so it can go straight on to the next job.'],
+  ['When does it not help?', 'It hardly helps when each job is big, because the CPU has plenty of time to send the next one. It also needs repeated work, since saving the graph takes time that you only earn back by using it again.'],
+];
+const BOTS = [
+  { key: 'eager', name: 'Without a graph' },
+  { key: 'graph', name: 'With a graph' },
+];
+let live, liveFrame = null;
+
+$('live-models').innerHTML = MODELS.map(([name], i) => `<button class="btn" type="button" data-model="${i}">${name}</button>`).join('');
+$('live-questions').innerHTML = QUESTIONS.map(([question], i) => `<button class="btn primary" type="button" data-question="${i}">${question}</button>`).join('');
+$('live-bots').innerHTML = BOTS.map(({ key, name }) => {
+  const meter = (chip, label) => `<div class="meter"><p><span>${label}</span><span class="num" data-${chip}-text></span></p><div class="stripe-fill"><i class="${chip}-fill" data-${chip}></i></div></div>`;
+  return `<div class="bot ${key}" id="bot-${key}"><h3>${name}</h3><p class="bot-status"></p><p class="reply"></p>
+    ${meter('gpu', 'GPU busy working')}${meter('cpu', 'CPU busy sending')}
+    <dl><div><dt>Requests from the CPU</dt><dd class="num" data-sent></dd></div><div><dt>Time so far</dt><dd class="num" data-time></dd></div></dl></div>`;
+}).join('');
+
+// Work out one word with the same rules as the step 2 timeline.
+function wordCost(asGraph) {
+  const kernel = MODELS[live.model][1];
+  const { end } = schedule(LIVE.jobs, LIVE.launch, kernel, asGraph);
+  const requests = asGraph ? 1 : LIVE.jobs;
+  return { ms: end / 1000, requests, gpu: LIVE.jobs * kernel / end, cpu: requests * LIVE.launch / end };
+}
+function planBots(question) {
+  const words = QUESTIONS[question][1].split(' ');
+  return BOTS.map(({ key }) => {
+    const cost = wordCost(key === 'graph');
+    const setup = key === 'graph' && !live.graphSaved ? LIVE.setupMs : 0;
+    return { key, words, cost, setup, end: setup + words.length * cost.ms };
+  });
+}
+function drawBot({ key, words, cost, setup, end }, now) {
+  const bot = $(`bot-${key}`);
+  const written = now >= end ? words.length : Math.max(0, Math.floor((now - setup) / cost.ms));
+  const settingUp = now < setup, writing = !settingUp && now < end;
+  bot.querySelector('.bot-status').textContent = settingUp ? 'Starting up: saving the graph (only needed once)…' : writing ? 'Writing…' : 'Finished';
+  bot.querySelector('.reply').textContent = words.slice(0, written).join(' ') + (writing ? ' ▌' : '');
+  for (const chip of ['gpu', 'cpu']) {
+    const share = settingUp ? 0 : Math.round(100 * cost[chip]);
+    bot.querySelector(`[data-${chip}]`).style.width = `${share}%`;
+    bot.querySelector(`[data-${chip}-text]`).textContent = settingUp ? 'setting up' : `${share}% of the time`;
+  }
+  bot.querySelector('[data-sent]').textContent = (written * cost.requests).toLocaleString('en-US');
+  bot.querySelector('[data-time]').textContent = `${Math.min(now, end).toFixed(0)} ms`;
+}
+function drawLiveControls() {
+  const running = liveFrame !== null;
+  document.querySelectorAll('[data-model]').forEach((button, i) => {
+    button.setAttribute('aria-pressed', String(i === live.model));
+    button.disabled = running;
+  });
+  document.querySelectorAll('[data-question]').forEach(button => { button.disabled = running; });
+  $('live-restart').disabled = running;
+  $('live-skip').disabled = !running;
+}
+function resetLive(model) {
+  live = { model, graphSaved: false, asked: 0, totals: [0, 0], bots: null };
+  for (const { key } of BOTS) {
+    const bot = $(`bot-${key}`);
+    bot.querySelector('.bot-status').textContent = 'Ready';
+    bot.querySelector('.reply').textContent = '';
+    bot.querySelectorAll('.meter i').forEach(bar => { bar.style.width = 0; });
+    bot.querySelectorAll('.meter .num').forEach(text => { text.textContent = '–'; });
+    bot.querySelector('[data-sent]').textContent = '0';
+    bot.querySelector('[data-time]').textContent = '0 ms';
+  }
+  $('live-verdict').textContent = 'Both chatbots have just started. Pick a question.';
+  drawLiveControls();
+}
+function finishLive() {
+  cancelAnimationFrame(liveFrame);
+  liveFrame = null;
+  live.bots.forEach((bot, i) => { drawBot(bot, bot.end); live.totals[i] += bot.end; });
+  live.asked++;
+  const [eager, graph] = live.bots;
+  live.graphSaved = true;
+  const compare = (a, b) => {
+    const gap = Math.round(a) - Math.round(b);
+    return gap === 0 ? 'in a tie' : `${Math.abs(gap)} ms ${gap > 0 ? 'sooner' : 'later'} with the graph`;
+  };
+  const why = graph.setup
+    ? `That includes ${graph.setup} ms to save the graph. Ask another question to see it without that wait.`
+    : eager.end - graph.end > 1
+      ? 'The graph was already saved, so there was no setup this time.'
+      : 'The jobs are so big that the CPU keeps up either way, so the graph has nothing to speed up.';
+  $('live-verdict').innerHTML = `<strong>This answer finished ${compare(eager.end, graph.end)}.</strong> ${why}` +
+    (live.asked > 1 ? ` Total for ${live.asked} answers: ${live.totals[0].toFixed(0)} ms without a graph, ${live.totals[1].toFixed(0)} ms with one.` : '');
+  drawLiveControls();
+}
+function askLive(question) {
+  live.bots = planBots(question);
+  $('live-verdict').textContent = `Both are answering “${QUESTIONS[question][0]}”`;
+  if (reducedMotion.matches) return finishLive();
+  const finish = Math.max(...live.bots.map(bot => bot.end));
+  const began = performance.now();
+  const frame = time => {
+    const now = Math.max(0, time - began) / LIVE.slowdown;
+    if (now >= finish) return finishLive();
+    live.bots.forEach(bot => drawBot(bot, now));
+    liveFrame = requestAnimationFrame(frame);
+  };
+  liveFrame = requestAnimationFrame(frame);
+  drawLiveControls();
+}
+$('live-models').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (button) resetLive(Number(button.dataset.model));
+});
+$('live-questions').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (button) askLive(Number(button.dataset.question));
+});
+$('live-skip').addEventListener('click', finishLive);
+$('live-restart').addEventListener('click', () => resetLive(live.model));
+resetLive(0);
+</script>
+</body>
+</html>
