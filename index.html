@@ -405,6 +405,13 @@ cudaGraphLaunch(ready, s1);              // Run. Repeat this line to replay.</co
     <div class="card"><h3>What you gain</h3><ul><li>The GPU spends less time waiting.</li><li>The CPU is free to do other things.</li><li>Replies can arrive faster when launches were the slow part.</li></ul></div>
     <div class="card"><h3>What you give up</h3><ul><li>Startup takes longer.</li><li>Saved graphs use some GPU memory.</li><li>The steps, sizes and memory addresses must stay the same in PyTorch.</li></ul></div>
   </div>
+  <h3 style="margin-top:2rem">Real measurements</h3>
+  <p class="text">The rest of this page uses made-up times. These are real results that other people published.</p>
+  <div class="two">
+    <div class="card"><h3>11% less time per job</h3><p>NVIDIA ran a tiny job over and over on a <strong>Tesla V100</strong> GPU. Each took 3.8 µs one by one and 3.4 µs with a graph. <a href="https://developer.nvidia.com/blog/cuda-graphs/">Source</a></p></div>
+    <div class="card"><h3>7% to 26% more text per second</h3><p>vLLM ran a chatbot model on an <strong>A100 40 GB</strong> GPU. This compares graphs for part of the model with graphs for the whole model when possible. <a href="https://github.com/vllm-project/vllm/pull/20059#issuecomment-3160858458">Source</a></p></div>
+    <div class="card"><h3>1.7 times as fast</h3><p>NVIDIA trained Mask R-CNN, a model that finds objects in photos, on <strong>272 GPUs</strong>. <a href="https://pytorch.org/blog/accelerating-pytorch-with-cuda-graphs/">Source</a></p></div>
+  </div>
   <div class="panel">
     <h3>Check yourself: would a graph help much?</h3>
     <ol class="quiz" id="quiz"></ol>
